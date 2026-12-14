@@ -1,0 +1,68 @@
+name: Build and release plugin
+
+on:
+  push:
+    tags: ['v[0-9]+.[0-9]+.[0-9]+']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  DOTNET_NOLOGO: true
+  PLUGIN: FanControl.TemperatureSensorHidPlugin
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Check release version
+        if: github.event_name == 'push'
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          if [[ "$(dotnet msbuild "$PLUGIN.csproj" -getProperty:Version)" != "$version" ]] ||
+             ! grep -Fq "AssemblyVersion(\"$version.0\")" Properties/AssemblyInfo.cs ||
+             ! grep -Fq "AssemblyFileVersion(\"$version.0\")" Properties/AssemblyInfo.cs; then
+            echo "::error::Tag $GITHUB_REF_NAME must match the project and assembly versions."
+            exit 1
+          fi
+
+      - name: Fetch FanControl V289 plugin API (net48)
+        run: |
+          curl -fsSL --retry 3 -o fancontrol.zip \
+            https://github.com/Rem0o/FanControl.Releases/releases/download/V289/FanControl_289_net_4_8.zip
+          echo 'a73cacf3002895ccb9dd6d9f2345842b3d36e014cf625908b039aef71ee2a8ca  fancontrol.zip' | sha256sum -c -
+          unzip -jo fancontrol.zip '*FanControl.Plugins.dll' -d dll
+
+      - name: Build net48 x64 plugin
+        run: dotnet build "$PLUGIN.csproj" -c Release
+
+      - uses: actions/upload-artifact@v6
+        with:
+          name: plugin
+          path: bin/Release/net48/${{ env.PLUGIN }}.dll
+          if-no-files-found: error
+
+  release:
+    if: github.event_name == 'push'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v7
+        with:
+          name: plugin
+      - name: Create GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" "$PLUGIN.dll" --repo "$GITHUB_REPOSITORY" \
+            --verify-tag --title "$GITHUB_REF_NAME" --generate-notes

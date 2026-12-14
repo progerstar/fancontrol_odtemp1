@@ -12,7 +12,9 @@ namespace FanControl.TemperatureSensorHidPlugin
         private const int OD_VID = 0x0483;
         private const int OD_IOT_PID = 0xA26A;
         private const string EXPECTED_MANUFACTURER = "Open Development";
-        private static readonly Regex IOT_PRODUCT_REGEX = new Regex(@"IOT ([^\s]+)(?: HID)?", RegexOptions.Compiled);
+        // Firmware generations use different product prefixes for the same HID protocol.
+        private static readonly Regex ODTEMP_PRODUCT_REGEX = new Regex(
+            @"^(?:UNITX ODTEMP-1|UNITX USB|IOT) (\S+)(?: HID)?$", RegexOptions.Compiled);
 
         private const byte HID_DATA_REPORT_ID = 1;
 
@@ -60,7 +62,7 @@ namespace FanControl.TemperatureSensorHidPlugin
                     return false;
                 }
 
-                var match = IOT_PRODUCT_REGEX.Match(product);
+                var match = ODTEMP_PRODUCT_REGEX.Match(product);
                 if (!match.Success)
                 {
                     _device.CloseDevice();
@@ -89,10 +91,11 @@ namespace FanControl.TemperatureSensorHidPlugin
             {
                 if (data.Data[0] == HID_DATA_REPORT_ID && data.Data.Length >= 3)
                 {
-                    ushort rawValue = (ushort)(data.Data[1] | (data.Data[2] << 8));
+                    short rawValue = unchecked((short)(data.Data[1] | (data.Data[2] << 8)));
                     lock (_lock)
                     {
-                        _temperature = rawValue / 100.0f;
+                        // Firmware uses INT16_MIN when no measurement is available.
+                        _temperature = rawValue == short.MinValue ? (float?)null : rawValue / 100.0f;
                     }
                 }
                 _lastDataTime = DateTime.Now;
